@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Montador de fotos — Nano Banana (demo)</title>
+<style>
+  :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{max-width:980px;margin:22px auto;padding:16px;}
+  h1{font-size:1.25rem;margin-bottom:8px;}
+  .grid{display:grid;grid-template-columns:1fr 360px;gap:16px;}
+  .card{border:1px solid #ddd;padding:12px;border-radius:8px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.03)}
+  label{display:block;margin-top:8px;font-size:.9rem}
+  input[type=file]{display:block;margin-top:6px}
+  textarea{width:100%;min-height:72px;margin-top:6px;padding:8px;border-radius:6px;border:1px solid #ccc}
+  select,input[type=range],button{width:100%;padding:8px;margin-top:6px;border-radius:6px;border:1px solid #bbb;background:#fafafa}
+  #previewCanvas{width:100%;height:auto;border-radius:6px;background:#111}
+  .small{font-size:.85rem;color:#555}
+  .row{display:flex;gap:8px}
+  .row > *{flex:1}
+  .actions{display:flex;gap:8px;margin-top:12px}
+  .actions button{flex:1}
+  #resultImg{max-width:100%;display:block;margin-top:8px;border-radius:6px}
+  .hint{font-size:.85rem;color:#666;margin-top:8px}
+</style>
+</head>
+<body>
+  <h1>Montador de fotos (demo) — Nano Banana</h1>
+  <p class="small">Sube dos fotos, escribe una descripción y prueba la vista previa local. Para generar con Nano Banana sustituye la API_ENDPOINT y API_KEY en el código.</p>
+
+  <div class="grid">
+    <div class="card">
+      <label>Foto base (imagen A)
+        <input id="fileA" type="file" accept="image/*" />
+      </label>
+
+      <label>Foto superpuesta (imagen B)
+        <input id="fileB" type="file" accept="image/*" />
+      </label>
+
+      <label>Descripción / Prompt (qué quieres que haga la IA)
+        <textarea id="prompt" placeholder="Ej: Fusiona ambas imágenes, preserva la persona de la A, aplica luz cinematográfica y un bokeh suave"></textarea>
+      </label>
+
+      <div class="row">
+        <div>
+          <label>Modo de mezcla (preview local)</label>
+          <select id="blendMode">
+            <option value="source-over">Normal</option>
+            <option value="multiply">Multiply</option>
+            <option value="screen">Screen</option>
+            <option value="overlay">Overlay</option>
+            <option value="lighten">Lighten</option>
+            <option value="darken">Darken</option>
+          </select>
+        </div>
+        <div>
+          <label>Opacidad de la B (0-100)</label>
+          <input id="opacity" type="range" min="0" max="100" value="80" />
+        </div>
+      </div>
+
+      <label>Tamaño de salida (px)
+        <select id="widthSelect">
+          <option value="1024">1024</option>
+          <option value="1536">1536</option>
+          <option value="2048">2048</option>
+        </select>
+      </label>
+
+      <div class="actions">
+        <button id="previewBtn">Vista previa local</button>
+        <button id="generateBtn">Generar con Nano Banana (API)</button>
+      </div>
+
+      <p class="hint">Si no tienes API, usa "Vista previa local" para obtener un montaje básico desde el navegador.</p>
+
+      <div id="status" class="small"></div>
+    </div>
+
+    <div class="card">
+      <label>Preview</label>
+      <canvas id="previewCanvas" width="800" height="600"></canvas>
+
+      <label>Resultado de la API</label>
+      <img id="resultImg" alt="Resultado generado por la API" />
+
+      <div style="margin-top:8px">
+        <button id="downloadBtn">Descargar resultado (si existe)</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+  Demo frontend para CodePen.
+  - Preview local: combina dos imágenes en canvas usando blendMode y opacidad.
+  - Llamada a API: prepara FormData con files y prompt, envía a endpoint (placeholder).
+  Reemplaza: API_ENDPOINT y API_KEY por los tuyos según la documentación de Nano Banana / Gemini.
+*/
+
+const fileA = document.getElementById('fileA');
+const fileB = document.getElementById('fileB');
+const promptEl = document.getElementById('prompt');
+const previewBtn = document.getElementById('previewBtn');
+const generateBtn = document.getElementById('generateBtn');
+const canvas = document.getElementById('previewCanvas');
+const ctx = canvas.getContext('2d');
+const blendMode = document.getElementById('blendMode');
+const opacity = document.getElementById('opacity');
+const widthSelect = document.getElementById('widthSelect');
+const status = document.getElementById('status');
+const resultImg = document.getElementById('resultImg');
+const downloadBtn = document.getElementById('downloadBtn');
+
+let imgA = null, imgB = null;
+
+function loadImageFile(file) {
+  return new Promise((res, rej) => {
+    if (!file) return res(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = rej;
+      img.src = reader.result;
+    };
+    reader.onerror = rej;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function updateImagesFromInputs() {
+  imgA = await loadImageFile(fileA.files[0]);
+  imgB = await loadImageFile(fileB.files[0]);
+}
+
+async function drawPreview() {
+  // Crea un preview local compuesto con canvas
+  await updateImagesFromInputs();
+  const w = Math.min(1600, parseInt(widthSelect.value,10) || 1024);
+  const h = Math.round(w * 0.66);
+  canvas.width = w; canvas.height = h;
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle = '#222'; ctx.fillRect(0,0,w,h);
+
+  if (imgA) {
+    // Ajustar imgA a canvas manteniendo aspecto
+    const ratioA = Math.min(w/imgA.width, h/imgA.height);
+    const aw = imgA.width * ratioA, ah = imgA.height * ratioA;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(imgA, (w - aw)/2, (h - ah)/2, aw, ah);
+  }
+
+  if (imgB) {
+    // Dibuja la B con el modo seleccionado y opacidad
+    ctx.globalCompositeOperation = blendMode.value || 'source-over';
+    ctx.globalAlpha = (parseInt(opacity.value,10) || 80) / 100;
+    const ratioB = Math.min(w/imgB.width, h/imgB.height);
+    const bw = imgB.width * ratioB, bh = imgB.height * ratioB;
+    ctx.drawImage(imgB, (w - bw)/2, (h - bh)/2, bw, bh);
+    // vuelve a normal
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+  }
+
+  status.textContent = 'Preview generado localmente.';
+}
+
+previewBtn.addEventListener('click', async (e) => {
+  e.preventDefault();
+  try {
+    await drawPreview();
+  } catch (err) {
+    status.textContent = 'Error generando preview: ' + (err.message || err);
+  }
+});
+
+/* -----------------------
+   Función para llamar a la API (placeholder)
+   -----------------------
+   Reemplaza:
+   - API_ENDPOINT: URL de la API (ej: https://api.gemini.google/v1/images:generate  o el endpoint que te den)
+   - API_KEY: tu token/cabecera de autorización (Bearer token) según la doc.
+   -----------------------
+*/
+async function callNanoBananaAPI() {
+  // VALIDACIONES básicas
+  if (!fileA.files[0] || !fileB.files[0]) {
+    status.textContent = 'Sube ambas imágenes antes de llamar a la API.';
+    return;
+  }
+  status.textContent = 'Preparando solicitud a Nano Banana...';
+
+  // --- CONFIGURACIÓN: sustituye por tus datos ---
+  const API_ENDPOINT = 'https://api.example.com/v1/images:generate'; // <-- cambiar
+  const API_KEY = 'TU_API_KEY_AQUI'; // <-- cambiar
+  const MODEL = 'nano-banana'; // o nano-banana-pro según la doc
+  // --------------------------------------------
+
+  // Prepara FormData (ejemplo): archivos + prompt + parámetros
+  const form = new FormData();
+  form.append('model', MODEL);
+  form.append('prompt', promptEl.value || '');
+  form.append('width', widthSelect.value || '1024');
+  // Adjunta archivos originales
+  form.append('image_a', fileA.files[0], 'image_a.jpg');
+  form.append('image_b', fileB.files[0], 'image_b.jpg');
+  // Opcionales: blendMode/opacity (puede que la API los ignore si no soporta)
+  form.append('blend_mode_hint', blendMode.value);
+  form.append('overlay_opacity', opacity.value);
+
+  try {
+    status.textContent = 'Enviando a la API... (esto depende de tu cuota y latencia)';
+    const res = await fetch(API_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        // Si tu API usa Bearer
+        'Authorization': 'Bearer ' + API_KEY,
+        // NOTA: cuando usas FormData NO pongas Content-Type, el navegador lo pondrá.
+      },
+      body: form,
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error('Error API: ' + res.status + ' ' + txt);
+    }
+
+    // 1) Si la API devuelve JSON con base64:
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const j = await res.json();
+      // Adaptar según la respuesta real: buscar image_base64 o url
+      if (j.image_base64) {
+        resultImg.src = 'data:image/png;base64,' + j.image_base64;
+        status.textContent = 'Imagen recibida (base64).';
+        return;
+      } else if (j.url) {
+        resultImg.src = j.url;
+        status.textContent = 'Imagen recibida (url).';
+        return;
+      } else {
+        // Muestra JSON completo en consola y en status
+        console.log('Respuesta JSON', j);
+        status.textContent = 'Respuesta JSON recibida (revisa consola para estructura).';
+        return;
+      }
+    }
+
+    // 2) Si la API devuelve una imagen binaria:
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    resultImg.src = objectUrl;
+    status.textContent = 'Imagen binaria recibida.';
+  } catch (err) {
+    console.error(err);
+    status.textContent = 'Fallo en la llamada a la API: ' + (err.message || err);
+    alert('Error en API: ' + (err.message || err));
+  }
+}
+
+generateBtn.addEventListener('click', async (e) => {
+  e.preventDefault();
+  await callNanoBananaAPI();
+});
+
+downloadBtn.addEventListener('click', () => {
+  if (!resultImg.src) {
+    alert('No hay resultado para descargar.');
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = resultImg.src;
+  a.download = 'nano-banana-result.png';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
+
+/* Autopreview pequeño: si cargas archivos, muestra preview automáticamente */
+[fileA, fileB].forEach(inp => inp.addEventListener('change', () => {
+  // intenta dibujar preview con un pequeño delay
+  setTimeout(() => { drawPreview().catch(()=>{}); }, 200);
+}));
+</script>
+</body>
+</html>
